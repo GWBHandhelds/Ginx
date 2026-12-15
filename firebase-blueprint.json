@@ -1,0 +1,265 @@
+{
+  "entities": {
+    "SyncDevice": {
+      "title": "SyncDevice",
+      "description": "A user's Android device registered for cross-device game save syncing.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID."
+        },
+        "deviceName": {
+          "type": "string",
+          "description": "Human-readable device model name."
+        },
+        "manufacturer": {
+          "type": "string",
+          "description": "Device manufacturer name."
+        },
+        "androidVersion": {
+          "type": "string",
+          "description": "Android OS release version."
+        },
+        "linkedFoldersCount": {
+          "type": "integer",
+          "description": "Count of SAF save folders linked on this device."
+        },
+        "lastSeenAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when device was last active."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "userId",
+        "deviceName",
+        "manufacturer",
+        "androidVersion",
+        "linkedFoldersCount",
+        "lastSeenAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudGame": {
+      "title": "CloudGame",
+      "description": "A discovered or synced Android game / emulator title grouping save files.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID."
+        },
+        "gameTitle": {
+          "type": "string",
+          "description": "Display title of the game or emulator."
+        },
+        "packageHint": {
+          "type": "string",
+          "description": "Optional detected Android package identifier hint."
+        },
+        "folderLabel": {
+          "type": "string",
+          "description": "Source folder display label."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["EMULATOR", "ANDROID", "PC", "INDIE", "RPG", "SANDBOX", "ACTION", "OTHER"],
+          "description": "Game classification category."
+        },
+        "saveCount": {
+          "type": "integer",
+          "description": "Number of synced save snapshots for this game."
+        },
+        "totalBytes": {
+          "type": "integer",
+          "description": "Total uncompressed byte size of synced saves."
+        },
+        "lastSyncedDevice": {
+          "type": "string",
+          "description": "Device name that performed the latest cloud sync."
+        },
+        "lastSyncedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest sync."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "userId",
+        "gameTitle",
+        "folderLabel",
+        "category",
+        "saveCount",
+        "totalBytes",
+        "lastSyncedDevice",
+        "lastSyncedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudSaveFile": {
+      "title": "CloudSaveFile",
+      "description": "Metadata and integrity hash for a cloud-synced game save file snapshot.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID."
+        },
+        "gameId": {
+          "type": "string",
+          "description": "Parent CloudGame document ID."
+        },
+        "fileName": {
+          "type": "string",
+          "description": "Save file name including extension."
+        },
+        "relativePath": {
+          "type": "string",
+          "description": "Relative path within the linked save folder."
+        },
+        "fileExtension": {
+          "type": "string",
+          "description": "Lowercase save file extension."
+        },
+        "originalBytes": {
+          "type": "integer",
+          "description": "Original uncompressed file size in bytes."
+        },
+        "compressedBytes": {
+          "type": "integer",
+          "description": "GZIP-compressed size in bytes."
+        },
+        "sha256": {
+          "type": "string",
+          "description": "Hex-encoded SHA-256 checksum of original save bytes."
+        },
+        "chunkCount": {
+          "type": "integer",
+          "description": "Legacy Base64 chunk count (1 for Google Drive-backed saves)."
+        },
+        "driveFileId": {
+          "type": "string",
+          "description": "Google Drive appDataFolder file ID storing the GZIP-compressed save payload."
+        },
+        "deviceId": {
+          "type": "string",
+          "description": "Originating SyncDevice document ID."
+        },
+        "deviceName": {
+          "type": "string",
+          "description": "Originating device display name."
+        },
+        "syncNote": {
+          "type": "string",
+          "description": "Optional user note for this save snapshot."
+        },
+        "localModifiedAtMs": {
+          "type": "integer",
+          "description": "Local file last-modified epoch milliseconds."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "userId",
+        "gameId",
+        "fileName",
+        "relativePath",
+        "fileExtension",
+        "originalBytes",
+        "compressedBytes",
+        "sha256",
+        "chunkCount",
+        "deviceId",
+        "deviceName",
+        "localModifiedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SaveChunk": {
+      "title": "SaveChunk",
+      "description": "A compressed Base64-encoded chunk of a synced game save file.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID."
+        },
+        "saveId": {
+          "type": "string",
+          "description": "Parent CloudSaveFile document ID."
+        },
+        "chunkIndex": {
+          "type": "integer",
+          "description": "Zero-based sequential chunk index."
+        },
+        "payloadBase64": {
+          "type": "string",
+          "description": "Base64-encoded slice of GZIP-compressed save file bytes."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": [
+        "userId",
+        "saveId",
+        "chunkIndex",
+        "payloadBase64",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/SyncDevice" },
+      "description": "Per-user registered Android devices for cross-device save syncing."
+    },
+    "/users/{userId}/games/{gameId}": {
+      "schema": { "$ref": "#/entities/CloudGame" },
+      "description": "Per-user cloud game entries grouping discovered and synced save files."
+    },
+    "/users/{userId}/games/{gameId}/saves/{saveId}": {
+      "schema": { "$ref": "#/entities/CloudSaveFile" },
+      "description": "Per-user cloud save file snapshots belonging to a game."
+    },
+    "/users/{userId}/games/{gameId}/saves/{saveId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/SaveChunk" },
+      "description": "Compressed binary chunks for each cloud save snapshot."
+    }
+  }
+}

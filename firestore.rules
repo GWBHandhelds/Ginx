@@ -1,0 +1,185 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidGameCategory(category) {
+      return category in ['EMULATOR', 'ANDROID', 'PC', 'INDIE', 'RPG', 'SANDBOX', 'ACTION', 'OTHER'];
+    }
+
+    // --- Validation Helpers (Anti-Update-Gap) ---
+    function isValidSyncDevice(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 80 &&
+             data.manufacturer is string && data.manufacturer.size() >= 1 && data.manufacturer.size() <= 60 &&
+             data.androidVersion is string && data.androidVersion.size() >= 1 && data.androidVersion.size() <= 32 &&
+             data.linkedFoldersCount is int && data.linkedFoldersCount >= 0 && data.linkedFoldersCount <= 1000 &&
+             data.lastSeenAt is timestamp && data.lastSeenAt <= request.time &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCloudGame(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.gameTitle is string && data.gameTitle.size() >= 1 && data.gameTitle.size() <= 100 &&
+             (!('packageHint' in data) || (data.packageHint is string && data.packageHint.size() <= 160)) &&
+             data.folderLabel is string && data.folderLabel.size() >= 1 && data.folderLabel.size() <= 160 &&
+             data.category is string && isValidGameCategory(data.category) &&
+             data.saveCount is int && data.saveCount >= 0 && data.saveCount <= 10000 &&
+             data.totalBytes is int && data.totalBytes >= 0 && data.totalBytes <= 5368709120 &&
+             data.lastSyncedDevice is string && data.lastSyncedDevice.size() >= 1 && data.lastSyncedDevice.size() <= 80 &&
+             data.lastSyncedAt is timestamp && data.lastSyncedAt <= request.time &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCloudSaveFile(data, userId, gameId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.gameId is string && data.gameId == gameId && isValidId(data.gameId) &&
+             data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 160 &&
+             data.relativePath is string && data.relativePath.size() >= 1 && data.relativePath.size() <= 300 &&
+             data.fileExtension is string && data.fileExtension.size() <= 24 &&
+             data.originalBytes is int && data.originalBytes >= 0 && data.originalBytes <= 10485760 &&
+             data.compressedBytes is int && data.compressedBytes >= 0 && data.compressedBytes <= 8388608 &&
+             data.sha256 is string && data.sha256.size() == 64 && data.sha256.matches('^[a-fA-F0-9]{64}$') &&
+             data.chunkCount is int && data.chunkCount >= 1 && data.chunkCount <= 20 &&
+             (!('driveFileId' in data) || (data.driveFileId is string && data.driveFileId.size() <= 256)) &&
+             data.deviceId is string && isValidId(data.deviceId) &&
+             data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 80 &&
+             (!('syncNote' in data) || (data.syncNote is string && data.syncNote.size() <= 200)) &&
+             data.localModifiedAtMs is int && data.localModifiedAtMs >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSaveChunk(data, userId, saveId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.saveId is string && data.saveId == saveId && isValidId(data.saveId) &&
+             data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex <= 19 &&
+             data.payloadBase64 is string && data.payloadBase64.size() >= 1 && data.payloadBase64.size() <= 700000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    // --- Collection Rules ---
+    match /users/{userId} {
+
+      match /devices/{deviceId} {
+        allow get: if isOwner(userId) && isValidId(deviceId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(deviceId) &&
+                         incoming().keys().hasAll(['userId', 'deviceName', 'manufacturer', 'androidVersion', 'linkedFoldersCount', 'lastSeenAt', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'deviceName', 'manufacturer', 'androidVersion', 'linkedFoldersCount', 'lastSeenAt', 'createdAt', 'updatedAt']) &&
+                         isValidSyncDevice(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(deviceId) &&
+                         isValidSyncDevice(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['deviceName', 'manufacturer', 'androidVersion', 'linkedFoldersCount', 'lastSeenAt', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(deviceId);
+      }
+
+      match /games/{gameId} {
+        allow get: if isOwner(userId) && isValidId(gameId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(gameId) &&
+                         incoming().keys().hasAll(['userId', 'gameTitle', 'folderLabel', 'category', 'saveCount', 'totalBytes', 'lastSyncedDevice', 'lastSyncedAt', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'gameTitle', 'packageHint', 'folderLabel', 'category', 'saveCount', 'totalBytes', 'lastSyncedDevice', 'lastSyncedAt', 'createdAt', 'updatedAt']) &&
+                         isValidCloudGame(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(gameId) &&
+                         isValidCloudGame(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['gameTitle', 'packageHint', 'folderLabel', 'category', 'saveCount', 'totalBytes', 'lastSyncedDevice', 'lastSyncedAt', 'updatedAt'])
+                         );
+
+        allow delete: if isOwner(userId) && isValidId(gameId);
+
+        match /saves/{saveId} {
+          allow get: if isOwner(userId) && isValidId(gameId) && isValidId(saveId);
+          allow list: if isOwner(userId) && isValidId(gameId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(gameId) &&
+                           isValidId(saveId) &&
+                           incoming().keys().hasAll(['userId', 'gameId', 'fileName', 'relativePath', 'fileExtension', 'originalBytes', 'compressedBytes', 'sha256', 'chunkCount', 'deviceId', 'deviceName', 'localModifiedAtMs', 'createdAt', 'updatedAt']) &&
+                           incoming().keys().hasOnly(['userId', 'gameId', 'fileName', 'relativePath', 'fileExtension', 'originalBytes', 'compressedBytes', 'sha256', 'chunkCount', 'driveFileId', 'deviceId', 'deviceName', 'syncNote', 'localModifiedAtMs', 'createdAt', 'updatedAt']) &&
+                           isValidCloudSaveFile(incoming(), userId, gameId) &&
+                           existsAfter(/databases/$(database)/documents/users/$(userId)/games/$(gameId));
+
+          allow update: if isOwner(userId) &&
+                           isValidId(gameId) &&
+                           isValidId(saveId) &&
+                           isValidCloudSaveFile(incoming(), userId, gameId) &&
+                           incoming().userId == existing().userId &&
+                           incoming().gameId == existing().gameId &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['fileName', 'relativePath', 'fileExtension', 'originalBytes', 'compressedBytes', 'sha256', 'chunkCount', 'driveFileId', 'deviceId', 'deviceName', 'syncNote', 'localModifiedAtMs', 'updatedAt']);
+
+          allow delete: if isOwner(userId) && isValidId(gameId) && isValidId(saveId);
+
+          match /chunks/{chunkId} {
+            allow get: if isOwner(userId) && isValidId(gameId) && isValidId(saveId) && isValidId(chunkId);
+            allow list: if isOwner(userId) && isValidId(gameId) && isValidId(saveId);
+
+            allow create: if isOwner(userId) &&
+                             isValidId(gameId) &&
+                             isValidId(saveId) &&
+                             isValidId(chunkId) &&
+                             incoming().keys().hasAll(['userId', 'saveId', 'chunkIndex', 'payloadBase64', 'createdAt']) &&
+                             incoming().keys().hasOnly(['userId', 'saveId', 'chunkIndex', 'payloadBase64', 'createdAt']) &&
+                             isValidSaveChunk(incoming(), userId, saveId) &&
+                             existsAfter(/databases/$(database)/documents/users/$(userId)/games/$(gameId)/saves/$(saveId));
+
+            allow update: if false;
+
+            allow delete: if isOwner(userId) && isValidId(gameId) && isValidId(saveId) && isValidId(chunkId);
+          }
+        }
+      }
+    }
+  }
+}

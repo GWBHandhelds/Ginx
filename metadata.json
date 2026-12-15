@@ -1,0 +1,6 @@
+{
+  "name": "Ginx",
+  "description": "Discover Android game save files and securely sync them to the cloud across all your devices.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
