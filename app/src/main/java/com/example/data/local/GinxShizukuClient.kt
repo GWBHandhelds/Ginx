@@ -6,6 +6,8 @@ import android.content.ServiceConnection
 import android.os.IBinder
 import com.example.BuildConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import rikka.shizuku.Shizuku
@@ -19,6 +21,10 @@ object GinxShizukuClient {
         val args: Shizuku.UserServiceArgs,
         val connection: ServiceConnection
     )
+
+    private val monitorMutex = Mutex()
+    @Volatile private var monitorConnection: ConnectedService? = null
+    @Volatile private var monitorListener: IGinxShizukuListener? = null
 
     private suspend fun connect(context: Context): ConnectedService =
         suspendCancellableCoroutine { continuation ->
@@ -93,6 +99,36 @@ object GinxShizukuClient {
                 )
             }
         }
+    }
+
+
+    suspend fun startWatchingFolder(
+        context: Context,
+        absolutePath: String,
+        onChanged: () -> Unit
+    ) = withContext(Dispatchers.IO) {
+        monitorMutex.withLock {
+            val connected = monitorConnection ?: connect(context.applicationContext).also {
+                monitorConnection = it
+            }
+            val listener = object : IGinxShizukuListener.Stub() {
+                override fun onFileChanged(path: String) {
+                    onChanged()
+                }
+            }
+            monitorListener = listener
+            connected.service.startWatchingFolder(absolutePath, listener)
+        }
+    }
+
+    fun stopWatchingFolders() {
+        val connected = monitorConnection ?: return
+        runCatching { connected.service.stopWatchingAllFolders() }
+        runCatching {
+            Shizuku.unbindUserService(connected.args, connected.connection, true)
+        }
+        monitorListener = null
+        monitorConnection = null
     }
 
     suspend fun scanFolder(context: Context, absolutePath: String): String =

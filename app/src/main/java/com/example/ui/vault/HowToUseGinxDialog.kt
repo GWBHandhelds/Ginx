@@ -3,6 +3,7 @@ package com.example.ui.vault
 import android.os.Build
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,12 +29,25 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 
 @Composable
 fun HowToUseGinxDialog(
@@ -41,6 +55,14 @@ fun HowToUseGinxDialog(
 ) {
     val isAndroid14Or15 = Build.VERSION.SDK_INT in 34..35
     val isAndroid16OrHigher = Build.VERSION.SDK_INT >= 36
+    val scrollState = rememberScrollState()
+    val contentFocusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    val coroutineScope = rememberCoroutineScope()
+
+    LaunchedEffect(Unit) {
+        contentFocusRequester.requestFocus()
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -62,7 +84,40 @@ fun HowToUseGinxDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 440.dp)
-                    .verticalScroll(rememberScrollState()),
+                    .verticalScroll(scrollState)
+                    .focusRequester(contentFocusRequester)
+                    .focusable()
+                    .onPreviewKeyEvent { keyEvent ->
+                        if (keyEvent.type == KeyEventType.KeyDown) {
+                            when (keyEvent.key) {
+                                Key.DirectionDown -> {
+                                    if (scrollState.value < scrollState.maxValue) {
+                                        coroutineScope.launch {
+                                            scrollState.scrollTo(
+                                                (scrollState.value + 180).coerceAtMost(scrollState.maxValue)
+                                            )
+                                        }
+                                    } else {
+                                        focusManager.moveFocus(FocusDirection.Down)
+                                    }
+                                    true
+                                }
+                                Key.DirectionUp -> {
+                                    if (scrollState.value > 0) {
+                                        coroutineScope.launch {
+                                            scrollState.scrollTo((scrollState.value - 180).coerceAtLeast(0))
+                                        }
+                                    } else {
+                                        focusManager.moveFocus(FocusDirection.Up)
+                                    }
+                                    true
+                                }
+                                else -> false
+                            }
+                        } else {
+                            false
+                        }
+                    },
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
@@ -80,11 +135,19 @@ fun HowToUseGinxDialog(
                 )
 
                 InstructionSectionCard(
+                    icon = Icons.Filled.Shield,
+                    title = "Auto Sync & Restricted Folders",
+                    badgeText = null,
+                    highlighted = false,
+                    body = "For full Auto Sync compatibility on devices with restricted folder access, such as Android/data, install and enable Shizuku, then grant Ginx Shizuku Storage Access in Settings. Without Shizuku, Ginx may not detect save changes inside protected folders. Auto Sync can still monitor folders that Ginx can access normally."
+                )
+
+                InstructionSectionCard(
                     icon = Icons.Filled.FolderOpen,
                     title = "Android 13 & Below",
                     badgeText = if (!isAndroid14Or15 && !isAndroid16OrHigher) "Your Device" else null,
                     highlighted = !isAndroid14Or15 && !isAndroid16OrHigher,
-                    body = "The built-in System File Picker can usually open and link Android/data folders directly (via Detected Games & Known Save Paths → Link). Once linked, Ginx scans automatically and auto-places restores straight back into the original folder."
+                    body = "The built-in System File Picker can usually open and link Android/data folders directly (via Detected Games & Known Save Paths → Link). Once linked, Ginx scans automatically and restores each save directly to its original file path, replacing the older file. If direct access is blocked or the folder cannot be opened, use Documents/Ginx as a fallback for linking and scanning: link Documents/Ginx in Ginx, then use ZArchiver (or another file manager) to copy game saves into Documents/Ginx. Return to Ginx and scan Documents/Ginx. Restores should still target the original save-file path, not a separate Restored folder."
                 )
 
                 InstructionSectionCard(

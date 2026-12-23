@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -112,6 +113,8 @@ private data class ExplorerLinkDraft(
 fun ScannerScreen(
     scannerState: ScannerUiState,
     onFolderLinked: (Uri) -> Unit,
+    onFolderLinkedForApp: (Uri, appTitle: String, pathHint: String, packageHint: String?) -> Unit =
+        { uri, _, _, _ -> onFolderLinked(uri) },
     onGinxHubFolderLinked: (Uri) -> Unit = {},
     onUnlinkGinxHub: () -> Unit = {},
     onScanGinxHub: () -> Unit = {},
@@ -143,6 +146,7 @@ fun ScannerScreen(
     var pendingUploadFile by remember { mutableStateOf<DiscoveredSaveFile?>(null) }
     var pendingPickMode by remember { mutableStateOf<PickMode?>(null) }
     var explorerLinkDraft by remember { mutableStateOf<ExplorerLinkDraft?>(null) }
+    var pendingSafLink by remember { mutableStateOf<ExplorerLinkDraft?>(null) }
     var pendingRenameGroup by remember { mutableStateOf<Pair<String, List<DiscoveredSaveFile>>?>(null) }
     var clipboardCandidate by remember { mutableStateOf<SaveFileScanner.FolderPathCandidate?>(null) }
     var dismissedCandidatePath by remember { mutableStateOf<String?>(null) }
@@ -201,7 +205,15 @@ fun ScannerScreen(
                     // Folder may grant temporary read access
                 }
             }
-            onFolderLinked(uri)
+            val appLink = pendingSafLink
+            pendingSafLink = null
+            if (appLink != null) {
+                onFolderLinkedForApp(uri, appLink.appTitle, appLink.pathHint, appLink.packageHint)
+            } else {
+                onFolderLinked(uri)
+            }
+        } else {
+            pendingSafLink = null
         }
     }
 
@@ -308,13 +320,16 @@ fun ScannerScreen(
                         path.startsWith("Android/obb/", ignoreCase = true) ||
                         path.equals("Android/obb", ignoreCase = true)
                 } == true
-                if (prefillProfile != null && protectedPath) {
+                if (prefillProfile != null && protectedPath && Build.VERSION.SDK_INT >= 31) {
                     onLinkAndScanExplorerFolder(
                         prefillProfile.title,
                         prefillProfile.expectedSavePathHint,
                         prefillProfile.packageName
                     )
                 } else {
+                    pendingSafLink = prefillProfile?.let {
+                        ExplorerLinkDraft(it.title, it.expectedSavePathHint, it.packageName)
+                    }
                     folderPickerLauncher.launch(
                         prefillProfile?.let { onBuildInitialTreeUri(it.expectedSavePathHint) }
                     )
@@ -442,7 +457,7 @@ fun ScannerScreen(
                                         LinkedFoldersStore.EXPLORER_SYSTEM_PICKER ->
                                             "Using Android's built-in picker directly."
                                         else ->
-                                            "Using ${scannerState.defaultExplorerLabel}. Copy any folder path in ${scannerState.defaultExplorerLabel} and switch back to tap \"Use This Folder\"."
+                                            "Using ${scannerState.defaultExplorerLabel}. Copy any save folder in ${scannerState.defaultExplorerLabel} into Documents/Ginx to sync it."
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -845,6 +860,11 @@ fun ScannerScreen(
                                     Button(
                                         onClick = {
                                             onDismissManualScanPrompt()
+                                            pendingSafLink = ExplorerLinkDraft(
+                                                manualPrompt.appTitle,
+                                                manualPrompt.folderPath,
+                                                manualPrompt.packageHint
+                                            )
                                             folderPickerLauncher.launch(onBuildInitialTreeUri(manualPrompt.folderPath))
                                         },
                                         modifier = Modifier
@@ -925,6 +945,11 @@ fun ScannerScreen(
                                         Button(
                                             onClick = {
                                                 onDismissManualScanPrompt()
+                                                pendingSafLink = ExplorerLinkDraft(
+                                                    manualPrompt.appTitle,
+                                                    manualPrompt.folderPath,
+                                                    manualPrompt.packageHint
+                                                )
                                                 folderPickerLauncher.launch(onBuildInitialTreeUri(manualPrompt.folderPath))
                                             },
                                             modifier = Modifier
@@ -1324,6 +1349,11 @@ fun ScannerScreen(
             },
             onGrantDirectSystemAccess = { path ->
                 explorerLinkDraft = null
+                pendingSafLink = ExplorerLinkDraft(
+                    appTitle = linkDraft.appTitle,
+                    pathHint = path,
+                    packageHint = linkDraft.packageHint
+                )
                 folderPickerLauncher.launch(onBuildInitialTreeUri(path))
             }
         )

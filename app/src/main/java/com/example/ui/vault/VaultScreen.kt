@@ -478,7 +478,7 @@ internal fun RestoreAllSummaryDialog(
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
                             Text(
-                                text = "Overwrote oldest matching files in: ${summary.directMatchedApps.joinToString(", ")}",
+                                text = "Placed files for: ${summary.directMatchedApps.joinToString(", ")}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
@@ -493,8 +493,13 @@ internal fun RestoreAllSummaryDialog(
                             dest.startsWith("Android/obb", ignoreCase = true)
                     }
                     val isAndroid14Plus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+                    val hasUnlinkedRestore = summary.extractedApps.any { (_, dest) ->
+                        dest.equals("${SaveFileScanner.GINX_HUB_REL_PATH}/Restored", ignoreCase = true)
+                    }
                     Text(
                         text = when {
+                            hasUnlinkedRestore ->
+                                "${summary.extractedToFoldersFiles} file(s) were staged for manual placement because the game's save path is not linked in Find Saves. Open $explorerDisplay and move them from $stagedRoot into Documents/Ginx/Restored."
                             isGinxHub && hasAndroidDataDest && isAndroid14Plus ->
                                 "${summary.extractedToFoldersFiles} file(s) were restored to $stagedRoot inside their original Android/data layout. On Android 14+ non-rooted devices, the OS blocks third-party apps from writing directly into Android/data (even after copying saves to Documents/Ginx), so open $explorerDisplay to move them into Internal Storage (or tap Grant Direct Folder Access for non-Android/data emulator folders)."
                             isGinxHub ->

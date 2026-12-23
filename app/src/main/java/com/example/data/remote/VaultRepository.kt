@@ -1113,7 +1113,17 @@ class VaultRepository(
         cleanFileName: String,
         cleanRelativePath: String
     ): Boolean {
-        val sameRelPath = existing.relativePath.equals(cleanRelativePath, ignoreCase = true)
+        fun normalizePath(path: String): String {
+            val normalized = path.replace('\\', '/').trimStart('/')
+            return if (normalized.startsWith("files/", ignoreCase = true)) {
+                normalized.substring("files/".length)
+            } else {
+                normalized
+            }
+        }
+
+        val sameRelPath = normalizePath(existing.relativePath)
+            .equals(normalizePath(cleanRelativePath), ignoreCase = true)
         val bareMatch = existing.fileName.equals(cleanFileName, ignoreCase = true) &&
             (existing.relativePath.equals(existing.fileName, ignoreCase = true) ||
                 cleanRelativePath.equals(cleanFileName, ignoreCase = true))

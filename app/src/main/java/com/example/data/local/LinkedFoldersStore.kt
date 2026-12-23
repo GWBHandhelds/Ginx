@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.provider.Settings
 import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
@@ -31,6 +32,95 @@ class LinkedFoldersStore(private val context: Context) {
     private val usageInstructionsDismissedKey = booleanPreferencesKey("usage_instructions_dismissed")
     private val hiddenAppsKey = stringSetPreferencesKey("hidden_apps_v1")
     private val saveGroupOverridesKey = stringSetPreferencesKey("save_group_overrides_v1")
+    private val autoSyncEnabledKey = booleanPreferencesKey("auto_sync_enabled")
+    private val autoSyncUserIdKey = stringPreferencesKey("auto_sync_user_id")
+    private val autoSyncBaselineReadyKey = booleanPreferencesKey("auto_sync_baseline_ready")
+    private val autoSyncBaselineKey = stringSetPreferencesKey("auto_sync_baseline_v1")
+    private val autoSyncLastSuccessKey = longPreferencesKey("auto_sync_last_success")
+    private val autoSyncBaselineCreatedKey = longPreferencesKey("auto_sync_baseline_created")
+    private val autoSyncStatusKey = stringPreferencesKey("auto_sync_status")
+
+    data class AutoSyncState(
+        val enabled: Boolean = false,
+        val baselineReady: Boolean = false,
+        val lastSuccessMs: Long = 0L,
+        val status: String = "Off"
+    )
+
+    val autoSyncStateFlow: Flow<AutoSyncState> = context.saveVaultDataStore.data.map { prefs ->
+        AutoSyncState(
+            enabled = prefs[autoSyncEnabledKey] ?: false,
+            baselineReady = prefs[autoSyncBaselineReadyKey] ?: false,
+            lastSuccessMs = prefs[autoSyncLastSuccessKey] ?: 0L,
+            status = prefs[autoSyncStatusKey] ?: "Off"
+        )
+    }
+
+    suspend fun setAutoSyncEnabled(enabled: Boolean, userId: String? = null) {
+        context.saveVaultDataStore.edit { prefs ->
+            prefs[autoSyncEnabledKey] = enabled
+            if (enabled) {
+                if (!userId.isNullOrBlank()) prefs[autoSyncUserIdKey] = userId
+                prefs.remove(autoSyncBaselineKey)
+                prefs[autoSyncBaselineReadyKey] = false
+                prefs[autoSyncBaselineCreatedKey] = 0L
+                prefs[autoSyncLastSuccessKey] = 0L
+                prefs[autoSyncStatusKey] = "Preparing starting versions…"
+            } else {
+                prefs[autoSyncStatusKey] = "Off"
+            }
+        }
+    }
+
+    suspend fun isAutoSyncEnabled(): Boolean =
+        context.saveVaultDataStore.data.first()[autoSyncEnabledKey] ?: false
+
+    suspend fun getAutoSyncUserId(): String =
+        context.saveVaultDataStore.data.first()[autoSyncUserIdKey].orEmpty()
+
+    suspend fun isAutoSyncBaselineReady(): Boolean =
+        context.saveVaultDataStore.data.first()[autoSyncBaselineReadyKey] ?: false
+
+    suspend fun getAutoSyncBaseline(): Map<String, String> {
+        val entries = context.saveVaultDataStore.data.first()[autoSyncBaselineKey] ?: emptySet()
+        return entries.mapNotNull { entry ->
+            val split = entry.lastIndexOf("|||")
+            if (split <= 0) null else entry.substring(0, split) to entry.substring(split + 3)
+        }.toMap()
+    }
+
+    suspend fun getAutoSyncBaselineCreatedAt(): Long =
+        context.saveVaultDataStore.data.first()[autoSyncBaselineCreatedKey] ?: 0L
+
+    suspend fun setAutoSyncBaseline(
+        entries: Map<String, String>,
+        createdAtMs: Long = System.currentTimeMillis()
+    ) {
+        context.saveVaultDataStore.edit { prefs ->
+            prefs[autoSyncBaselineKey] = entries.map { (uri, hash) -> "$uri|||$hash" }.toSet()
+            prefs[autoSyncBaselineReadyKey] = true
+            prefs[autoSyncBaselineCreatedKey] = createdAtMs
+            prefs[autoSyncStatusKey] = "Watching linked saves"
+        }
+    }
+
+    suspend fun updateAutoSyncBaseline(entries: Map<String, String>, lastSuccessMs: Long? = null) {
+        context.saveVaultDataStore.edit { prefs ->
+            val current = (prefs[autoSyncBaselineKey] ?: emptySet()).mapNotNull { entry ->
+                val split = entry.lastIndexOf("|||")
+                if (split <= 0) null else entry.substring(0, split) to entry.substring(split + 3)
+            }.toMap().toMutableMap()
+            current.putAll(entries)
+            prefs[autoSyncBaselineKey] = current.map { (uri, hash) -> "$uri|||$hash" }.toSet()
+            prefs[autoSyncBaselineReadyKey] = true
+            if (lastSuccessMs != null) prefs[autoSyncLastSuccessKey] = lastSuccessMs
+            prefs[autoSyncStatusKey] = "Watching linked saves"
+        }
+    }
+
+    suspend fun setAutoSyncStatus(status: String) {
+        context.saveVaultDataStore.edit { prefs -> prefs[autoSyncStatusKey] = status }
+    }
 
     val linkedFoldersFlow: Flow<List<LinkedFolder>> = context.saveVaultDataStore.data.map { prefs ->
         val rawSet = prefs[linkedFoldersKey] ?: emptySet()

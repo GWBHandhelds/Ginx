@@ -1017,6 +1017,83 @@ class VaultViewModel(
         }
     }
 
+    fun onFolderLinkedForApp(
+        treeUri: Uri,
+        appTitle: String,
+        pathHint: String,
+        packageHint: String?
+    ) {
+        val cleanTitle = appTitle.trim().take(100).ifBlank { scanner.inferTitleFromManualPath(pathHint).first }
+        val cleanPath = scanner.normalizeRelativeStoragePath(pathHint).take(240)
+        val cleanPackage = packageHint?.trim()?.takeIf { it.isNotBlank() }
+
+        viewModelScope.launch {
+            _scannerState.update { it.copy(isScanning = true, manualScanPrompt = null) }
+            try {
+                scanMutex.withLock {
+                    foldersStore.addLinkedFolder(treeUri.toString(), cleanTitle)
+                    val created = LinkedFolder(
+                        uriString = treeUri.toString(),
+                        displayName = cleanTitle,
+                        linkedAtMs = System.currentTimeMillis()
+                    )
+                    val currentFolders = foldersStore.linkedFoldersFlow.first()
+                    val outcome = scanner.scanFolderPathDetailed(
+                        relativeFolderPath = cleanPath,
+                        appTitleOverride = cleanTitle,
+                        packageHintOverride = cleanPackage,
+                        linkedFolders = currentFolders,
+                        includeAllAppData = true
+                    )
+                    val previousForFolder = linkedFolderFileUris[treeUri.toString()].orEmpty()
+                    linkedFolderFileUris[treeUri.toString()] = outcome.files.mapTo(HashSet()) { it.uriString }
+                    val prunedImported = pruneImportedUrisForGames(
+                        gameKeys = gameKeysFromSaves(outcome.files),
+                        existingFiles = _scannerState.value.discoveredSaves
+                    )
+                    val replacedUris = previousForFolder + prunedImported
+                    _scannerState.update { state ->
+                        val merged = mergeDiscoveredSaves(
+                            freshFiles = outcome.files,
+                            existingFiles = state.discoveredSaves,
+                            replacedUris = replacedUris
+                        )
+                        val prompt = if (outcome.files.isEmpty() && (outcome.accessBlocked || outcome.folderNotFound)) {
+                            ManualScanPrompt(
+                                appTitle = cleanTitle,
+                                folderPath = cleanPath,
+                                packageHint = cleanPackage,
+                                accessBlocked = outcome.accessBlocked,
+                                folderNotFound = outcome.folderNotFound
+                            )
+                        } else {
+                            null
+                        }
+                        val banner = when {
+                            outcome.files.isNotEmpty() ->
+                                "Linked and scanned \"$cleanTitle\" — found ${outcome.files.size} app/save file(s) ready to sync."
+                            outcome.accessBlocked ->
+                                "Folder access was granted, but Ginx still cannot read the selected location. Check that you selected the intended game folder."
+                            outcome.folderNotFound ->
+                                "The selected folder does not contain the expected path \"$cleanPath\". Choose the game folder or its parent folder."
+                            else ->
+                                "Linked \"$cleanTitle\" — the selected folder is readable but contains no eligible save/app data files yet."
+                        }
+                        state.copy(
+                            isScanning = false,
+                            activeImportFolder = created,
+                            discoveredSaves = merged,
+                            manualScanPrompt = prompt,
+                            statusBanner = banner
+                        )
+                    }
+                }
+            } finally {
+                _scannerState.update { it.copy(isScanning = false) }
+            }
+        }
+    }
+
     fun unlinkFolder(uriString: String) {
         viewModelScope.launch {
             val removedFolderUris = linkedFolderFileUris.remove(uriString).orEmpty()
@@ -1879,14 +1956,24 @@ class VaultViewModel(
             val linkedFolders = _scannerState.value.linkedFolders
             val hubTreeUri = _scannerState.value.ginxHubTreeUri
             val restoreMode = _scannerState.value.ginxHubRestoreMode
-            val originalDest = game?.let { scanner.resolveOriginalDeviceDestination(it, linkedFolders) }
+            val hasLinkedPath = game?.let { hasLinkedSavePath(it, linkedFolders) } ?: false
+            val originalDest = if (hasLinkedPath) {
+                game?.let { scanner.resolveOriginalDeviceDestination(it, linkedFolders) }
+            } else {
+                null
+            }
             val appSubdir = game?.let { scanner.resolveGinxHubAppFolderName(it) } ?: "Saves"
-            val destFolder = originalDest ?: "${SaveFileScanner.GINX_HUB_REL_PATH}/$appSubdir"
+            val hubTargetSubdir = if (hasLinkedPath) appSubdir else "Restored"
+            val destFolder = if (hasLinkedPath) {
+                originalDest ?: "${SaveFileScanner.GINX_HUB_REL_PATH}/$appSubdir"
+            } else {
+                "${SaveFileScanner.GINX_HUB_REL_PATH}/Restored"
+            }
 
             if (restoreMode == LinkedFoldersStore.RESTORE_MODE_HUB_ONLY) {
                 val hubWrite = scanner.writeBytesToGinxHub(
                     hubTreeUriString = hubTreeUri,
-                    targetSubdir = appSubdir,
+                    targetSubdir = hubTargetSubdir,
                     relativePath = save.relativePath,
                     fileName = save.fileName,
                     bytes = bytes
@@ -1895,7 +1982,11 @@ class VaultViewModel(
                     _scannerState.update {
                         it.copy(
                             restoringSaveId = null,
-                            statusBanner = "Restored ${save.fileName} to Documents/Ginx/$appSubdir."
+                            statusBanner = if (hasLinkedPath) {
+                                "Restored ${save.fileName} to Documents/Ginx/$appSubdir."
+                            } else {
+                                "Restored ${save.fileName} to Documents/Ginx/Restored because this game's save path isn't linked in Find Saves."
+                            }
                         )
                     }
                     refreshScannerAfterRestore(listOfNotNull(game))
@@ -1903,7 +1994,7 @@ class VaultViewModel(
                 }
             }
 
-            val safMatch = findBestSafTarget(game)
+            val safMatch = if (hasLinkedPath) findBestSafTarget(game) else null
             if (safMatch != null) {
                 val safWrite = scanner.writeBytesToTree(
                     treeUriString = safMatch.folder.uriString,
@@ -1942,24 +2033,10 @@ class VaultViewModel(
                     return@launch
                 }
 
-                val hubRestoredWrite = scanner.writeBytesToGinxHub(
-                    hubTreeUriString = hubTreeUri,
-                    targetSubdir = "${SaveFileScanner.GINX_RESTORED_DIR_NAME}/$originalDest",
-                    relativePath = save.relativePath,
-                    fileName = save.fileName,
-                    bytes = bytes
-                )
-                if (hubRestoredWrite.isSuccess) {
-                    val hubPath = hubRestoredWrite.getOrThrow()
-                    _scannerState.update { it.copy(restoringSaveId = null) }
-                    refreshScannerAfterRestore(listOfNotNull(game))
-                    onNeedsManualPlacement(hubPath, originalDest)
-                    return@launch
-                }
             } else {
                 val hubDirectWrite = scanner.writeBytesToGinxHub(
                     hubTreeUriString = hubTreeUri,
-                    targetSubdir = appSubdir,
+                    targetSubdir = hubTargetSubdir,
                     relativePath = save.relativePath,
                     fileName = save.fileName,
                     bytes = bytes
@@ -1968,7 +2045,11 @@ class VaultViewModel(
                     _scannerState.update {
                         it.copy(
                             restoringSaveId = null,
-                            statusBanner = "Restored ${save.fileName} (SHA-256 verified) to Documents/Ginx/$appSubdir."
+                            statusBanner = if (hasLinkedPath) {
+                                "Restored ${save.fileName} (SHA-256 verified) to Documents/Ginx/$appSubdir."
+                            } else {
+                                "Restored ${save.fileName} to Documents/Ginx/Restored because this game's save path isn't linked in Find Saves."
+                            }
                         )
                     }
                     refreshScannerAfterRestore(listOfNotNull(game))
@@ -2002,6 +2083,23 @@ class VaultViewModel(
     fun findBestSafTarget(game: CloudGame?): SaveFileScanner.SafMatch? {
         if (game == null) return null
         return scanner.resolveBestSafTargetFolder(game, _scannerState.value.linkedFolders)
+    }
+
+    private fun hasLinkedSavePath(
+        game: CloudGame,
+        linkedFolders: List<LinkedFolder>
+    ): Boolean {
+        val packageHint = game.packageHint?.takeIf { it.isNotBlank() }
+        val explorerPathLinked = linkedFolders.any { folder ->
+            !folder.isSafTree &&
+                folder.explorerPathHint.isNotBlank() &&
+                (
+                    folder.displayName.equals(game.gameTitle, ignoreCase = true) ||
+                        (!packageHint.isNullOrBlank() &&
+                            folder.explorerPackageHint.equals(packageHint, ignoreCase = true))
+                )
+        }
+        return explorerPathLinked || scanner.resolveBestSafTargetFolder(game, linkedFolders) != null
     }
 
     fun linkFolderAndRestoreSingleSave(
@@ -2275,7 +2373,6 @@ class VaultViewModel(
         val directMatchedApps = mutableListOf<String>()
         val extractedApps = LinkedHashMap<String, String>()
         var extractedFilesCount = 0
-        var usedGinxRestoredHub = false
         var usedPrivateStaging = false
         var failedCount = initialFailedCount
 
@@ -2286,10 +2383,13 @@ class VaultViewModel(
                 .sortedByDescending { it.updatedAt?.seconds ?: it.createdAt?.seconds ?: it.localModifiedAtMs }
                 .distinctBy { (it.relativePath.ifBlank { it.fileName }).lowercase() }
 
-            val safMatch = if (!hubOnlyMode && preferSafPlacement) {
+            val hasExplicitLinkedTarget = explicitTargetTreeUri != null &&
+                linkedFolders.any { it.uriString == explicitTargetTreeUri.toString() }
+            val hasLinkedPath = hasExplicitLinkedTarget || hasLinkedSavePath(game, linkedFolders)
+            val safMatch = if (hasLinkedPath && !hubOnlyMode && preferSafPlacement) {
                 scanner.resolveBestSafTargetFolder(game, linkedFolders)
-                    ?: if (explicitTargetTreeUri != null && gameSavesList.size == 1) {
-                        val uriStr = explicitTargetTreeUri.toString()
+                    ?: if (hasExplicitLinkedTarget && gameSavesList.size == 1) {
+                        val uriStr = explicitTargetTreeUri!!.toString()
                         val explicitFolder = linkedFolders.firstOrNull { it.uriString == uriStr }
                             ?: LinkedFolder(
                                 uriString = uriStr,
@@ -2303,9 +2403,18 @@ class VaultViewModel(
             } else {
                 null
             }
-            val originalDest = scanner.resolveOriginalDeviceDestination(game, linkedFolders)
+            val originalDest = if (hasLinkedPath) {
+                scanner.resolveOriginalDeviceDestination(game, linkedFolders)
+            } else {
+                null
+            }
             val ginxAppSubdir = scanner.resolveGinxHubAppFolderName(game)
-            val deviceDestFolder = originalDest ?: "${SaveFileScanner.GINX_HUB_REL_PATH}/$ginxAppSubdir"
+            val hubTargetSubdir = if (hasLinkedPath) ginxAppSubdir else "Restored"
+            val deviceDestFolder = if (hasLinkedPath) {
+                originalDest ?: "${SaveFileScanner.GINX_HUB_REL_PATH}/$ginxAppSubdir"
+            } else {
+                "${SaveFileScanner.GINX_HUB_REL_PATH}/Restored"
+            }
 
             var appPlacedDirectlyAny = false
             var appExtractedAny = false
@@ -2341,7 +2450,7 @@ class VaultViewModel(
                 if (hubOnlyMode) {
                     val hubWrite = scanner.writeBytesToGinxHub(
                         hubTreeUriString = hubTreeUri,
-                        targetSubdir = ginxAppSubdir,
+                        targetSubdir = hubTargetSubdir,
                         relativePath = save.relativePath,
                         fileName = save.fileName,
                         bytes = bytes
@@ -2384,7 +2493,7 @@ class VaultViewModel(
                     if (!placedDirectly && originalDest == null) {
                         val hubDirectWrite = scanner.writeBytesToGinxHub(
                             hubTreeUriString = hubTreeUri,
-                            targetSubdir = ginxAppSubdir,
+                            targetSubdir = hubTargetSubdir,
                             relativePath = save.relativePath,
                             fileName = save.fileName,
                             bytes = bytes
@@ -2399,22 +2508,21 @@ class VaultViewModel(
                 }
 
                 if (!placedDirectly) {
-                    val hubFallbackSubdir = if (originalDest != null) {
-                        "${SaveFileScanner.GINX_RESTORED_DIR_NAME}/$originalDest"
+                    val hubFallback = if (originalDest == null) {
+                        scanner.writeBytesToGinxHub(
+                            hubTreeUriString = hubTreeUri,
+                            targetSubdir = hubTargetSubdir,
+                            relativePath = save.relativePath,
+                            fileName = save.fileName,
+                            bytes = bytes
+                        )
                     } else {
-                        ginxAppSubdir
+                        null
                     }
-                    val hubFallback = scanner.writeBytesToGinxHub(
-                        hubTreeUriString = hubTreeUri,
-                        targetSubdir = hubFallbackSubdir,
-                        relativePath = save.relativePath,
-                        fileName = save.fileName,
-                        bytes = bytes
-                    )
-                    if (hubFallback.isSuccess) {
+                    if (hubFallback?.isSuccess == true) {
                         extractedFilesCount++
                         appExtractedAny = true
-                        usedGinxRestoredHub = true
+                        appPlacedIntoHubFallback = true
                     } else {
                         val entryPath = combineDestAndRelativePath(
                             destFolder = deviceDestFolder,
@@ -2437,7 +2545,9 @@ class VaultViewModel(
             }
 
             if (appPlacedDirectlyAny) {
-                val label = if (hubOnlyMode || appPlacedIntoHubFallback) {
+                val label = if (!hasLinkedPath) {
+                    "${game.gameTitle} (Documents/Ginx/Restored — not linked in Find Saves)"
+                } else if (hubOnlyMode || appPlacedIntoHubFallback) {
                     "${game.gameTitle} (Documents/Ginx/$ginxAppSubdir)"
                 } else {
                     game.gameTitle
@@ -2451,8 +2561,6 @@ class VaultViewModel(
 
         val extractedRootPath = when {
             extractedFilesCount <= 0 -> null
-            usedGinxRestoredHub && !usedPrivateStaging ->
-                "${SaveFileScanner.GINX_HUB_REL_PATH}/${SaveFileScanner.GINX_RESTORED_DIR_NAME}"
             else -> ExternalAppHelper.getExtractedRootPath(context)
         }
         if (directPlacedCount > 0 && extractedFilesCount == 0 && failedCount == 0) {

@@ -1,5 +1,7 @@
 package com.example
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -86,6 +88,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.example.data.local.AutoSyncWorker
+import com.example.data.local.AutoSyncMonitorService
 import com.example.data.local.LinkedFoldersStore
 import com.example.data.local.SaveFileScanner
 import com.example.data.remote.GoogleDriveSaveStorage
@@ -108,6 +112,7 @@ import com.example.ui.vault.UiState
 import com.example.ui.vault.VaultScreen
 import com.example.ui.vault.VaultViewModel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.OAuthCredential
@@ -167,7 +172,6 @@ private val TOP_LEVEL_ITEMS = listOf(
 
 class MainActivity : ComponentActivity() {
     private val pendingSharedUris = mutableStateOf<List<Uri>>(emptyList())
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -218,6 +222,21 @@ class MainActivity : ComponentActivity() {
             else -> emptyList()
         }
     }
+}
+
+private fun startAutoSyncMonitoring(context: Context) {
+    AutoSyncWorker.schedule(context)
+    val monitorIntent = Intent(context, AutoSyncMonitorService::class.java)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        context.startForegroundService(monitorIntent)
+    } else {
+        context.startService(monitorIntent)
+    }
+}
+
+private fun stopAutoSyncMonitoring(context: Context) {
+    AutoSyncWorker.disable(context)
+    context.stopService(Intent(context, AutoSyncMonitorService::class.java))
 }
 
 @Composable
@@ -360,6 +379,24 @@ fun SaveVaultApp(
     )
 
     val context = LocalContext.current
+    val autoSyncScope = rememberCoroutineScope()
+    val linkedFoldersStore = remember(context) { LinkedFoldersStore(context.applicationContext) }
+    val autoSyncState by linkedFoldersStore.autoSyncStateFlow.collectAsStateWithLifecycle(
+        initialValue = LinkedFoldersStore.AutoSyncState()
+    )
+    val autoSyncNotificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        autoSyncScope.launch {
+            linkedFoldersStore.setAutoSyncEnabled(true, currentUserId)
+            if (!granted) {
+                linkedFoldersStore.setAutoSyncStatus(
+                    "Auto Sync is on; allow notifications to show its persistent notification"
+                )
+            }
+            startAutoSyncMonitoring(context.applicationContext)
+        }
+    }
     val activity = remember(context) { context.findActivity() }
     DisposableEffect(viewModel, activity) {
         viewModel.setDriveActivity(activity)
@@ -610,6 +647,7 @@ fun SaveVaultApp(
                         ScannerScreen(
                             scannerState = scannerState,
                             onFolderLinked = viewModel::onFolderLinked,
+                            onFolderLinkedForApp = viewModel::onFolderLinkedForApp,
                             onGinxHubFolderLinked = viewModel::onGinxHubLinked,
                             onScanGinxHub = viewModel::scanGinxHubNow,
                             onBuildGinxHubUri = viewModel::buildGinxHubInitialUri,
@@ -679,7 +717,28 @@ fun SaveVaultApp(
                             onConnectGoogleDrive = viewModel::connectGoogleDrive,
                             onUnhideApp = viewModel::unhideApp,
                             onUnhideAllApps = viewModel::unhideAllApps,
-                            onOpenUsageGuide = viewModel::openUsageInstructionsPrompt
+                            onOpenUsageGuide = viewModel::openUsageInstructionsPrompt,
+                            autoSyncEnabled = autoSyncState.enabled,
+                            autoSyncStatus = autoSyncState.status,
+                            autoSyncLastSuccessMs = autoSyncState.lastSuccessMs,
+                            onAutoSyncChanged = { enabled ->
+                                if (
+                                    enabled &&
+                                    Build.VERSION.SDK_INT >= 33 &&
+                                    context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    autoSyncNotificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    autoSyncScope.launch {
+                                        linkedFoldersStore.setAutoSyncEnabled(enabled, currentUserId)
+                                        if (enabled) {
+                                            startAutoSyncMonitoring(context.applicationContext)
+                                        } else {
+                                            stopAutoSyncMonitoring(context.applicationContext)
+                                        }
+                                    }
+                                }
+                            }
                         )
                     }
 

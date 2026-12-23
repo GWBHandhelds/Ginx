@@ -1257,12 +1257,25 @@ class SaveFileScanner(private val context: Context) {
                 val caseInsensitive = resolveCaseInsensitiveStorageDir(extRoot, clean)
                 if (caseInsensitive != null) {
                     targetRel = caseInsensitive.second
-                } else if (isMyBoyGbaContext(clean, null, null)) {
-                    val myBoyFallback = MYBOY_DIRECT_PATHS.firstNotNullOfOrNull { candidate ->
-                        resolveCaseInsensitiveStorageDir(extRoot, candidate)?.second
+                } else {
+                    val segments = clean.split('/').filter { it.isNotBlank() }
+                    for (endIndex in segments.size - 1 downTo 1) {
+                        val existingParent = resolveCaseInsensitiveStorageDir(
+                            extRoot,
+                            segments.take(endIndex).joinToString("/")
+                        )
+                        if (existingParent != null) {
+                            targetRel = existingParent.second
+                            break
+                        }
                     }
-                    if (myBoyFallback != null) {
-                        targetRel = myBoyFallback
+                    if (targetRel == clean && isMyBoyGbaContext(clean, null, null)) {
+                        val myBoyFallback = MYBOY_DIRECT_PATHS.firstNotNullOfOrNull { candidate ->
+                            resolveCaseInsensitiveStorageDir(extRoot, candidate)?.second
+                        }
+                        if (myBoyFallback != null) {
+                            targetRel = myBoyFallback
+                        }
                     }
                 }
             }
@@ -1789,16 +1802,27 @@ class SaveFileScanner(private val context: Context) {
         if (sizeBytes !in 1..MAX_SAVE_BYTES) return false
         val lower = fileName.lowercase(Locale.ROOT)
         if (lower in IGNORED_APP_DATA_FILENAMES || isGinxReadmeVariant(lower)) return false
-        if (ext !in ALLOWED_SAVE_EXTENSIONS) return false
+
+        val isAndroidAppSave = category == GameCategory.ANDROID || category == GameCategory.OTHER
+        val fileNameWithoutExtension = lower.substringBeforeLast('.', lower)
+        val isNumberedGameNameSave = isAndroidAppSave &&
+            Regex("""^\d+\.[^.]+$""").matches(lower)
+
+        if (ext !in ALLOWED_SAVE_EXTENSIONS && !isNumberedGameNameSave) return false
 
         if (ext == "bin" || ext == "dat") {
-            val isAndroidAppSave = category == GameCategory.ANDROID || category == GameCategory.OTHER
-            if (isAndroidAppSave && !lower.substringBeforeLast('.', lower).contains("user") &&
-                !lower.substringBeforeLast('.', lower).contains("save")
+            if (isAndroidAppSave && !fileNameWithoutExtension.contains("user") &&
+                !fileNameWithoutExtension.contains("save") &&
+                !(ext == "bin" && fileNameWithoutExtension.any { it.isDigit() })
             ) {
                 return false
             }
         }
+
+        if (ext == "json" && isAndroidAppSave && fileNameWithoutExtension.none { it.isDigit() }) {
+            return false
+        }
+
         return true
     }
 
@@ -1970,8 +1994,8 @@ class SaveFileScanner(private val context: Context) {
                                     val docId = if (idIdx >= 0) cursor.getString(idIdx) ?: continue else continue
                                     val name = if (nameIdx >= 0) cursor.getString(nameIdx) ?: "unknown" else "unknown"
                                     val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) ?: "" else ""
-                                    val size = if (sizeIdx >= 0) cursor.getLong(sizeIdx) else 0L
-                                    val modified = if (modIdx >= 0) cursor.getLong(modIdx) else 0L
+                                    val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else 0L
+                                    val modified = if (modIdx >= 0 && !cursor.isNull(modIdx)) cursor.getLong(modIdx) else 0L
 
                                     if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
                                         val lower = name.lowercase(Locale.ROOT)
@@ -2006,20 +2030,23 @@ class SaveFileScanner(private val context: Context) {
                                         }
                                         val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
                                         val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                                        val resolvedSize = if (size > 0L) size else {
+                                            readLimitedBytesFromUri(docUri)?.size?.toLong() ?: 0L
+                                        }
                                         val meta = inferUnifiedAppMetadata(
                                             uriString = docUri.toString(),
                                             folderLabel = GINX_HUB_FOLDER_NAME,
                                             relativePath = name,
                                             fileName = name
                                         )
-                                        if (isEligibleSaveOrAppDataFile(name, ext, size, meta.category)) {
+                                        if (isEligibleSaveOrAppDataFile(name, ext, resolvedSize, meta.category)) {
                                             results.add(
                                                 DiscoveredSaveFile(
                                                     uriString = docUri.toString(),
                                                     fileName = name.take(160),
                                                     relativePath = name.take(300),
                                                     extension = ext.take(24),
-                                                    sizeBytes = size,
+                                                    sizeBytes = resolvedSize,
                                                     lastModifiedMs = modified.coerceAtLeast(0L),
                                                     sourceLabel = "$GINX_HUB_REL_PATH/${meta.title}",
                                                     inferredGameTitle = meta.title,
@@ -2747,9 +2774,11 @@ class SaveFileScanner(private val context: Context) {
 
     fun extractPackageNameFromPath(raw: String): String? {
         val decoded = Uri.decode(raw)
+        val parsedUri = Uri.parse(decoded)
+        val pathToInspect = if (parsedUri.scheme != null) parsedUri.encodedPath.orEmpty() else decoded
         val androidDataRegex = Regex("""Android/(?:data|obb|media)/([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+)""", RegexOption.IGNORE_CASE)
-        androidDataRegex.find(decoded)?.groupValues?.getOrNull(1)?.let { return it }
-        val pkgSegment = decoded.split('/', ':', '\\')
+        androidDataRegex.find(pathToInspect)?.groupValues?.getOrNull(1)?.let { return it }
+        val pkgSegment = pathToInspect.split('/', ':', '\\')
             .firstOrNull { segment ->
                 segment.contains('.') &&
                     segment.count { it == '.' } >= 1 &&
@@ -3097,7 +3126,7 @@ class SaveFileScanner(private val context: Context) {
         )
 
         private val ALLOWED_SAVE_EXTENSIONS = setOf(
-            "sav", "srm", "state", "dat", "mcr", "gci", "dsv", "bin"
+            "sav", "srm", "state", "dat", "mcr", "gci", "dsv", "bin", "json"
         )
 
         private val EMULATOR_ROM_SAVE_EXTENSIONS = setOf(

@@ -715,11 +715,17 @@ fun GameDetailScreen(
                         stagedPrompt.targetFolderHint.startsWith("Android/data", ignoreCase = true) ||
                             stagedPrompt.targetFolderHint.startsWith("Android/obb", ignoreCase = true)
                         )
+                    val isUnlinkedRestoreTarget = stagedPrompt.targetFolderHint.equals(
+                        "${SaveFileScanner.GINX_HUB_REL_PATH}/Restored",
+                        ignoreCase = true
+                    )
                     val isAndroid14Plus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
                     Text(
                         text = when {
                             stagedPrompt.isZipBundle ->
                                 "Open $appLabel, browse to the folder above, and extract ${stagedPrompt.fileName} into your game's save folder."
+                            isUnlinkedRestoreTarget ->
+                                "This game's save path is not linked in Find Saves. Move ${stagedPrompt.fileName} from the folder above into Documents/Ginx/Restored."
                             isAndroidDataDest && isAndroid14Plus ->
                                 "Android 14+ blocks apps from writing directly to Android/data on non-rooted devices (even if saves were copied to Documents/Ginx). Open $appLabel, browse to the folder above, and move ${stagedPrompt.fileName} into ${stagedPrompt.targetFolderHint}."
                             else ->

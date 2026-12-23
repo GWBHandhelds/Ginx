@@ -48,6 +48,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -71,6 +72,8 @@ import com.example.data.local.ExternalAppHelper
 import com.example.data.local.ExternalExplorerApp
 import com.example.data.local.LinkedFoldersStore
 import com.example.data.model.HiddenAppEntry
+import java.text.DateFormat
+import java.util.Date
 
 @Composable
 fun SettingsScreen(
@@ -88,6 +91,10 @@ fun SettingsScreen(
     onUnhideApp: (packageName: String) -> Unit = {},
     onUnhideAllApps: () -> Unit = {},
     onOpenUsageGuide: () -> Unit = {},
+    autoSyncEnabled: Boolean = false,
+    autoSyncStatus: String = "Off",
+    autoSyncLastSuccessMs: Long = 0L,
+    onAutoSyncChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -210,6 +217,56 @@ fun SettingsScreen(
                     shape = MaterialTheme.shapes.large,
                     modifier = Modifier.fillMaxWidth()
                 ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Auto Sync", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    "Automatically upload saves when they change on this device. Auto Sync may take up to a minute to sync successfully; check the status in Ginx's notification. Devices with restricted folder access (such as Android/data) must enable Shizuku Storage Access for full Auto Sync compatibility. Keep Ginx open in the background to use this feature. Auto Sync never downloads or restores saves.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = autoSyncEnabled,
+                                onCheckedChange = onAutoSyncChanged,
+                                modifier = Modifier.testTag("settings_auto_sync_switch")
+                            )
+                        }
+                        if (autoSyncEnabled) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = autoSyncStatus,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = if (autoSyncLastSuccessMs > 0L) {
+                                    "Last successful check: " + DateFormat.getDateTimeInstance().format(Date(autoSyncLastSuccessMs))
+                                } else {
+                                    "Last successful check: Not yet"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                "Checks when linked save changes are detected.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                    ),
+                    shape = MaterialTheme.shapes.large,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -249,16 +306,6 @@ fun SettingsScreen(
 
             item {
                 ShizukuAccessCard()
-            }
-
-            item {
-                HiddenAppsDropdownSection(
-                    hiddenApps = hiddenApps,
-                    expanded = hiddenAppsExpanded,
-                    onToggleExpanded = { hiddenAppsExpanded = !hiddenAppsExpanded },
-                    onUnhideApp = onUnhideApp,
-                    onUnhideAllApps = onUnhideAllApps
-                )
             }
 
             item {
@@ -495,6 +542,16 @@ fun SettingsScreen(
                         )
                     }
                 }
+            }
+
+            item {
+                HiddenAppsDropdownSection(
+                    hiddenApps = hiddenApps,
+                    expanded = hiddenAppsExpanded,
+                    onToggleExpanded = { hiddenAppsExpanded = !hiddenAppsExpanded },
+                    onUnhideApp = onUnhideApp,
+                    onUnhideAllApps = onUnhideAllApps
+                )
             }
         }
     }

@@ -1,6 +1,8 @@
 package com.example.data.local
 
 import android.system.Os
+import android.os.FileObserver
+import java.util.concurrent.ConcurrentHashMap
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -9,6 +11,8 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 
 class GinxShizukuUserService : IGinxShizukuService.Stub() {
+
+    private val folderObservers = ConcurrentHashMap<String, List<FileObserver>>()
 
     override fun testAndroidData(): String {
         val directory = File("/storage/emulated/0/Android/data")
@@ -151,7 +155,104 @@ class GinxShizukuUserService : IGinxShizukuService.Stub() {
         return file.absolutePath
     }
 
+
+    override fun startWatchingFolder(absolutePath: String, listener: IGinxShizukuListener) {
+        val root = File("/storage/emulated/0/Android").canonicalFile
+        val target = File(absolutePath).canonicalFile
+        val dataRoot = File(root, "data").path
+        val obbRoot = File(root, "obb").path
+        val allowed = target.path.startsWith(dataRoot + File.separator) ||
+            target.path.startsWith(obbRoot + File.separator)
+        if (!target.path.startsWith(root.path + File.separator) || !allowed) {
+            throw SecurityException("Shizuku watch path is outside Android/data or Android/obb.")
+        }
+        if (!target.isDirectory) throw IllegalArgumentException("Linked folder is unavailable.")
+
+        stopWatchingFolder(target.path)
+        val observers = mutableListOf<FileObserver>()
+        var scannedDirectories = 0
+
+        fun isSaveCandidateName(fileName: String): Boolean {
+            val name = fileName.lowercase()
+            val extension = name.substringAfterLast('.', "")
+            if (extension !in setOf("sav", "srm", "state", "dat", "mcr", "gci", "dsv", "bin")) {
+                return false
+            }
+            return extension != "bin" || "user" in name || "save" in name
+        }
+
+        fun isSaveCandidate(file: File): Boolean {
+            return file.isFile && file.length() in 1L..(10L * 1024L * 1024L) &&
+                isSaveCandidateName(file.name)
+        }
+
+        fun watch(directory: File, depth: Int): Boolean {
+            if (depth > 6 || scannedDirectories >= 256 || observers.size >= 64 ||
+                !directory.isDirectory
+            ) return false
+            scannedDirectories++
+
+            val children = directory.listFiles() ?: return false
+            var hasSaveFiles = false
+            for (child in children) {
+                if (isSaveCandidate(child)) {
+                    hasSaveFiles = true
+                } else if (child.isDirectory && !child.name.startsWith(".") &&
+                    child.name.lowercase() !in setOf(
+                        "cache", "code_cache", "image_cache", "video_cache",
+                        "shader_cache", "oat", "lib", ".trash"
+                    )
+                ) {
+                    if (watch(child, depth + 1)) hasSaveFiles = true
+                }
+                if (scannedDirectories >= 256 || observers.size >= 64) break
+            }
+
+            if (!hasSaveFiles || observers.size >= 64) return hasSaveFiles
+
+            val mask = FileObserver.CLOSE_WRITE or FileObserver.MOVED_TO or FileObserver.DELETE or
+                FileObserver.CREATE
+            val observer = object : FileObserver(directory.absolutePath, mask) {
+                override fun onEvent(event: Int, path: String?) {
+                    val changed = path?.let { File(directory, it) } ?: return
+                    if (changed.isDirectory) {
+                        if (event and (FileObserver.CREATE or FileObserver.MOVED_TO) != 0) {
+                            watch(changed, depth + 1)
+                        }
+                        return
+                    }
+                    if (event and (FileObserver.CLOSE_WRITE or FileObserver.MOVED_TO or FileObserver.DELETE) == 0) {
+                        return
+                    }
+                    if (isSaveCandidate(changed) ||
+                        (event and FileObserver.DELETE != 0 && isSaveCandidateName(changed.name))
+                    ) {
+                        runCatching { listener.onFileChanged(changed.absolutePath) }
+                    }
+                }
+            }
+            observer.startWatching()
+            synchronized(observers) {
+                if (observers.size < 64) observers.add(observer) else observer.stopWatching()
+            }
+            return hasSaveFiles
+        }
+
+        watch(target, 0)
+        folderObservers[target.path] = observers
+    }
+
+    override fun stopWatchingFolder(absolutePath: String) {
+        val path = runCatching { File(absolutePath).canonicalPath }.getOrDefault(absolutePath)
+        folderObservers.remove(path)?.forEach { runCatching { it.stopWatching() } }
+    }
+
+    override fun stopWatchingAllFolders() {
+        folderObservers.keys.toList().forEach(::stopWatchingFolder)
+    }
+
     override fun destroy() {
+        stopWatchingAllFolders()
         System.exit(0)
     }
 }
